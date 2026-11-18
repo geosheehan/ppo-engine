@@ -11,6 +11,7 @@ import SegmentedControl from '@components/SegmentedControl';
 import StrengthTable from '@components/StrengthTable';
 import StrengthTableMerged from '@components/StrengthTable/StrengthTableMerged';
 import WhyTable from '@components/WhyTable';
+import { useInitialScenario, useScenarioUrl } from '@hooks/useScenarioUrl';
 import { GameContext } from '@context/GameContext';
 import type { GameContextValue } from '@context/types';
 import {
@@ -33,7 +34,6 @@ import { SIDES } from '@domain/constants';
 import { indexGame } from '@domain/game';
 import { periodLabel } from '@domain/labels';
 import {
-   DEFAULT_SETUP,
    eventsInOrder,
    isDiscarded,
    isOvertimePeriod,
@@ -119,14 +119,18 @@ function scenarioContext(events: ScenarioEvent[], setup: ScenarioSetup): GameCon
 }
 
 function WhatIfView() {
-   const [setup, setSetup] = useState<ScenarioSetup>(DEFAULT_SETUP);
-   const [events, setEvents] = useState<ScenarioEvent[]>([]);
+   const initial = useInitialScenario();
+   const [setup, setSetup] = useState<ScenarioSetup>(initial.setup);
+   const [events, setEvents] = useState<ScenarioEvent[]>(initial.events);
    const [selectedId, setSelectedId] = useState<number>();
    const [hoveredId, setHoveredId] = useState<number>();
-   const [cursor, setCursor] = useState<GameElapsed>(0);
-   const [tableView, setTableView] = useState<TableView>(TABLE_VIEWS.CURSOR);
+   const [cursor, setCursor] = useState<GameElapsed>(initial.cursor);
+   const [tableView, setTableView] = useState<TableView>(
+      initial.fullGame ? TABLE_VIEWS.GAME : TABLE_VIEWS.CURSOR,
+   );
    const [whyView, setWhyView] = useState<WhyView>(WHY_VIEWS.OFF);
    const fullGame = tableView === TABLE_VIEWS.GAME;
+   useScenarioUrl({ setup, events, cursor, fullGame });
 
    const scenario = useMemo(() => scenarioContext(events, setup), [events, setup]);
    const axis = useMemo(() => gameAxis(scenario, scenario.penaltyResult.timeline), [scenario]);
