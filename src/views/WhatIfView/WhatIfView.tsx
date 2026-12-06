@@ -11,6 +11,8 @@ import SegmentedControl from '@components/SegmentedControl';
 import StrengthTable from '@components/StrengthTable';
 import StrengthTableMerged from '@components/StrengthTable/StrengthTableMerged';
 import WhyTable from '@components/WhyTable';
+import { useScenarioHistory } from '@hooks/useScenarioHistory';
+import type { ScenarioChange } from '@hooks/useScenarioHistory';
 import { useInitialScenario, useScenarioUrl } from '@hooks/useScenarioUrl';
 import { GameContext } from '@context/GameContext';
 import type { GameContextValue } from '@context/types';
@@ -22,6 +24,7 @@ import {
 } from '@layout/constants';
 import { gameAxis } from '@layout/gameAxis';
 import { linkedEvents } from '@layout/linkedEvents';
+import { editName, eventEdit } from '@layout/scenarioEdits';
 import { OVERTIME_FORMATS } from '@layout/scenarioTrack';
 import { whyNotes } from '@layout/whyNotes';
 import { homeDefendingSides } from '@engine/defendingSide';
@@ -120,11 +123,20 @@ function scenarioContext(events: ScenarioEvent[], setup: ScenarioSetup): GameCon
 
 function WhatIfView() {
    const initial = useInitialScenario();
-   const [setup, setSetup] = useState<ScenarioSetup>(initial.setup);
-   const [events, setEvents] = useState<ScenarioEvent[]>(initial.events);
    const [selectedId, setSelectedId] = useState<number>();
    const [hoveredId, setHoveredId] = useState<number>();
    const [cursor, setCursor] = useState<GameElapsed>(initial.cursor);
+   const history = useScenarioHistory(
+      { setup: initial.setup, events: initial.events },
+      (restored, step) => {
+         setCursor(Math.min(cursor, lastEventTime(restored.setup)));
+         const exists = (id: number | undefined) =>
+            restored.events.some((event) => event.id === id);
+         if (exists(step.eventId)) setSelectedId(step.eventId);
+         else if (!exists(selectedId)) setSelectedId(undefined);
+      },
+   );
+   const { setup, events } = history.state;
    const [tableView, setTableView] = useState<TableView>(
       initial.fullGame ? TABLE_VIEWS.GAME : TABLE_VIEWS.CURSOR,
    );
@@ -187,25 +199,38 @@ function WhatIfView() {
    };
    const label = (period: number): string => periodLabel(period, setup.regulation);
 
-   const add = (event: NewEvent, time: GameElapsed = cursor) => {
+   const setEvents = (next: ScenarioEvent[], change: ScenarioChange) =>
+      history.commit({ setup, events: next }, change);
+   const add = (event: NewEvent, time: GameElapsed = cursor, verb = 'Add') => {
       const id = Math.max(0, ...events.map((existing) => existing.id)) + 1;
-      setEvents([...events, { ...event, id, time }]);
+      const added: ScenarioEvent = { ...event, id, time };
+      setEvents([...events, added], { label: `${verb} ${editName(added, teams)}`, eventId: id });
       setSelectedId(id);
    };
-   const duplicate = ({ id: _id, time, ...event }: ScenarioEvent) => add(event, time);
-   const change = (changed: ScenarioEvent) =>
-      setEvents(events.map((event) => (event.id === changed.id ? changed : event)));
+   const duplicate = ({ id: _id, time, ...event }: ScenarioEvent) => add(event, time, 'Duplicate');
+   const change = (changed: ScenarioEvent) => {
+      const before = events.find((event) => event.id === changed.id);
+      if (!before) return;
+      setEvents(
+         events.map((event) => (event.id === changed.id ? changed : event)),
+         { ...eventEdit(before, changed, teams), eventId: changed.id },
+      );
+   };
    const remove = (id: number) => {
-      setEvents(events.filter((event) => event.id !== id));
+      const removed = events.find((event) => event.id === id);
+      if (!removed) return;
+      setEvents(
+         events.filter((event) => event.id !== id),
+         { label: `Delete ${editName(removed, teams)}`, eventId: id },
+      );
       setSelectedId(undefined);
    };
    const clear = () => {
-      setEvents([]);
+      setEvents([], { label: 'Clear all events' });
       setSelectedId(undefined);
    };
-   const apply = (edit: ScenarioState) => {
-      setSetup(edit.setup);
-      setEvents(edit.events);
+   const apply = (edit: ScenarioState, label: string) => {
+      history.commit(edit, { label });
       setCursor(Math.min(cursor, lastEventTime(edit.setup)));
       if (!edit.events.some((event) => event.id === selectedId)) setSelectedId(undefined);
    };
@@ -218,7 +243,7 @@ function WhatIfView() {
          label: 'REG',
          current: !overtime,
          blocked: overtime ? makeRegulationBlock(setup, period) : undefined,
-         onPick: () => apply(makeRegulation(state)),
+         onPick: () => apply(makeRegulation(state), `Make ${label(period)} REG`),
       };
       const formats = Object.values(SCENARIO_GAME_TYPES).map((gameType): PeriodOption => ({
          key: gameType,
@@ -227,14 +252,19 @@ function WhatIfView() {
          current: overtime && setup.gameType === gameType,
          blocked: overtime ? undefined : makeOvertimeBlock({ ...setup, gameType }, period),
          onPick: () =>
-            apply(overtime ? setOvertimeFormat(state, gameType) : makeOvertime(state, gameType)),
+            overtime
+               ? apply(
+                    setOvertimeFormat(state, gameType),
+                    `Make ${label(period)} ${OVERTIME_FORMATS[gameType].chip}`,
+                 )
+               : apply(makeOvertime(state, gameType), `Make ${label(period)} OT`),
       }));
       return {
          options: [regulation, ...formats],
          addBlocked: addPeriodAfterBlock(setup, period),
          removeBlocked: removeBlock(setup),
-         onAdd: () => apply(addPeriodAfter(state, period)),
-         onRemove: () => apply(removePeriod(state, period)),
+         onAdd: () => apply(addPeriodAfter(state, period), `Add a period after ${label(period)}`),
+         onRemove: () => apply(removePeriod(state, period), `Remove ${label(period)}`),
       };
    };
 
@@ -326,6 +356,32 @@ function WhatIfView() {
                      </button>
                      <button type="button" disabled={events.length === 0} onClick={clear}>
                         Clear
+                     </button>
+                     <button
+                        type="button"
+                        disabled={history.undoLabel === undefined}
+                        title={
+                           history.undoLabel !== undefined
+                              ? `Undo: ${history.undoLabel} (Ctrl+Z)`
+                              : 'Nothing to undo'
+                        }
+                        aria-keyshortcuts="Control+Z"
+                        onClick={history.undo}
+                     >
+                        Undo
+                     </button>
+                     <button
+                        type="button"
+                        disabled={history.redoLabel === undefined}
+                        title={
+                           history.redoLabel !== undefined
+                              ? `Redo: ${history.redoLabel} (Ctrl+Shift+Z)`
+                              : 'Nothing to redo'
+                        }
+                        aria-keyshortcuts="Control+Shift+Z Control+Y"
+                        onClick={history.redo}
+                     >
+                        Redo
                      </button>
                   </div>
                </div>

@@ -331,12 +331,171 @@ describe('countPowerPlays (NHL counting)', () => {
    });
 });
 
+const byLabel = (timeline: TimelineEntry[], side: Side) =>
+   totalsOf(timeline)[side].toSorted((a, b) => a.label.localeCompare(b.label));
+
+// Rules decided 2026-11-18. it.fails marks a case today's counter gets wrong; drop the .fails once it passes.
+describe('countPowerPlays (moving, transposing and dropping opportunities)', () => {
+   it('moves a 5v4 up to 5v3, then counts the drop back to 5v4 after an expiry as new', () => {
+      expect(
+         byLabel(
+            [
+               start(60, 'home'),
+               strength(60, 5, 4),
+               start(120, 'home', 'called', { penaltyEventId: 2, penaltyClock: 1 }),
+               strength(120, 5, 3),
+               strength(180, 5, 4),
+               strength(240, 5, 5),
+            ],
+            'away',
+         ),
+      ).toEqual([
+         { label: '5v3', opportunities: 1, goals: 0, seconds: 60 },
+         { label: '5v4', opportunities: 1, goals: 0, seconds: 120 },
+      ]);
+   });
+
+   // What If s=BQ2hTA1wZggBgwEHoFQe
+   it.fails('counts a 5v4 after the last 5v3 goal when a queued minor took over', () => {
+      expect(
+         byLabel(
+            [
+               start(215, 'home'),
+               start(215, 'home', 'called', { penaltyEventId: 2, penaltyClock: 1 }),
+               strength(215, 5, 3),
+               goal(245, 'away', 5, 3),
+               start(245, 'home', 'dequeued', { penaltyEventId: 3 }),
+               goal(255, 'away', 5, 3),
+               strength(255, 5, 4),
+               goal(285, 'away', 5, 4),
+               strength(285, 5, 5),
+            ],
+            'away',
+         ),
+      ).toEqual([
+         { label: '5v3', opportunities: 2, goals: 2, seconds: 40 },
+         { label: '5v4', opportunities: 1, goals: 1, seconds: 30 },
+      ]);
+   });
+
+   // FLA-WPG 2026-10-30, P2 7:57: two FLA minors, WPG scores at 9:51 (official WPG 1/4).
+   it.fails('counts the 5v4 left after a goal on a 5v3 that started at once', () => {
+      expect(
+         byLabel(
+            [
+               start(0, 'home'),
+               start(0, 'home', 'called', { penaltyEventId: 2, penaltyClock: 1 }),
+               strength(0, 5, 3),
+               goal(114, 'away', 5, 3),
+               strength(114, 5, 4),
+               strength(120, 5, 5),
+            ],
+            'away',
+         ),
+      ).toEqual([
+         { label: '5v3', opportunities: 1, goals: 1, seconds: 114 },
+         { label: '5v4', opportunities: 1, goals: 0, seconds: 6 },
+      ]);
+   });
+
+   // What If s=BQeGBeGCeGD4A3CADC5AxhgBAXg (6:00), and NYI-NYR 2026-01-28 P2 9:41 (official NYI 2/5).
+   it.fails('counts the 5v4 left when one of two penalties called at once expires', () => {
+      expect(
+         byLabel(
+            [
+               start(360, 'home'),
+               start(360, 'home', 'called', { penaltyEventId: 2, penaltyClock: 1, kind: 'major' }),
+               strength(360, 5, 3),
+               strength(480, 5, 4),
+               strength(660, 5, 5),
+            ],
+            'away',
+         ),
+      ).toEqual([
+         { label: '5v3', opportunities: 1, goals: 0, seconds: 120 },
+         { label: '5v4', opportunities: 1, goals: 0, seconds: 180 },
+      ]);
+   });
+
+   // What If s=BQeGBeGCeGD4A3CADC5AxhgBAXg (13:00)
+   it.fails('transposes a 5v3 to 4v3 when the advantaged team takes a penalty', () => {
+      const timeline = [
+         start(780, 'home'),
+         start(780, 'home', 'called', { penaltyEventId: 2, penaltyClock: 1 }),
+         strength(780, 5, 3),
+         start(840, 'away', 'called', { penaltyEventId: 3 }),
+         strength(840, 4, 3),
+         strength(900, 4, 5),
+         strength(960, 5, 5),
+      ];
+      expect(byLabel(timeline, 'away')).toEqual([
+         { label: '4v3', opportunities: 1, goals: 0, seconds: 60 },
+         { label: '5v3', opportunities: 0, goals: 0, seconds: 60 },
+      ]);
+      expect(byLabel(timeline, 'home')).toEqual([
+         { label: '5v4', opportunities: 1, goals: 0, seconds: 60 },
+      ]);
+   });
+
+   // What If s=BQsCTA7Aigng, with and without an away goal at 6:30.
+   it.each([
+      [
+         'without a goal',
+         [],
+         [
+            { label: '5v3', opportunities: 1, goals: 0, seconds: 60 },
+            { label: '5v4', opportunities: 2, goals: 0, seconds: 240 },
+         ],
+      ],
+      [
+         'with a goal on the 5v3',
+         [goal(390, 'away', 5, 3), strength(390, 5, 4)],
+         [
+            { label: '5v3', opportunities: 1, goals: 1, seconds: 30 },
+            { label: '5v4', opportunities: 2, goals: 0, seconds: 270 },
+         ],
+      ],
+   ])('keeps a double minor 0/2 when it moves a 5v4 up to 5v3, %s', (_, extra, expected) => {
+      const timeline = [
+         start(300, 'home'),
+         strength(300, 5, 4),
+         start(360, 'home', 'called', { penaltyEventId: 2, penaltyClock: 1, doubleMinorHalf: 1 }),
+         strength(360, 5, 3),
+         ...extra,
+         ...(extra.length === 0 ? [strength(420, 5, 4)] : []),
+         start(480, 'home', 'nextInSentence', {
+            penaltyEventId: 2,
+            penaltyClock: 1,
+            doubleMinorHalf: 2,
+         }),
+         strength(600, 5, 5),
+      ];
+      expect(byLabel(timeline, 'away')).toEqual(expected);
+   });
+
+   // NYI-PIT 2011-02-11, P3 12:12-14:12: matching minors expire during a 4v3 (official NYI 2/5).
+   it('does not count a 4v3 that becomes a 5v4 when matching minors expire', () => {
+      const opportunities = totalsOf([
+         strength(0, 4, 4),
+         strength(28, 4, 3),
+         strength(120, 5, 4),
+         strength(148, 5, 5),
+      ]).away.reduce((sum, total) => sum + total.opportunities, 0);
+      expect(opportunities).toBe(1);
+   });
+});
+
 // The NHL's official power-play totals ("goals/opportunities") for the saved games.
 const OFFICIAL: Record<string, Record<Side, string>> = {
    '20261028-SEAvTOR.json': { away: '2/3', home: '1/5' },
    '20110211-NYIvPIT.json': { away: '3/9', home: '2/5' },
    '20261029-DETvCHI.json': { away: '0/1', home: '1/4' },
+   '20260128-NYIvNYR.json': { away: '1/2', home: '2/5' },
+   '20261030-FLAvWPG.json': { away: '1/4', home: '2/5' },
 };
+
+// Totals today's counter gets wrong under the 2026-11-18 rules; remove each once it passes.
+const WRONG_TODAY = new Set(['20260128-NYIvNYR.json home', '20261030-FLAvWPG.json away']);
 
 const games = new Map(
    Object.entries(
@@ -355,10 +514,12 @@ describe.each(Object.keys(OFFICIAL).filter((file) => games.has(file)))(
          countPowerPlays(runPenaltyEngine(indexGame(games.get(file)!)).timeline),
       );
 
-      it.each(['away', 'home'] as const)('%s', (side) => {
-         const goals = totals[side].reduce((sum, total) => sum + total.goals, 0);
-         const opportunities = totals[side].reduce((sum, total) => sum + total.opportunities, 0);
-         expect(`${goals}/${opportunities}`).toBe(OFFICIAL[file][side]);
-      });
+      for (const side of ['away', 'home'] as const) {
+         (WRONG_TODAY.has(`${file} ${side}`) ? it.fails : it)(side, () => {
+            const goals = totals[side].reduce((sum, total) => sum + total.goals, 0);
+            const opportunities = totals[side].reduce((sum, total) => sum + total.opportunities, 0);
+            expect(`${goals}/${opportunities}`).toBe(OFFICIAL[file][side]);
+         });
+      }
    },
 );
