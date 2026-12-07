@@ -1,5 +1,5 @@
 import '@components/ScenarioTrack/ScenarioTrack.css';
-import { Fragment, useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent, ReactNode } from 'react';
 import { clsx } from 'clsx';
 import ActionButton from '@components/ActionButton';
@@ -9,14 +9,18 @@ import PlusIcon from '@components/icons/PlusIcon';
 import { useElementWidth } from '@hooks/useElementWidth';
 import { SEPARATOR } from '@layout/constants';
 import {
+   cursorLabelSpan,
    isPeriodStart,
+   keyStepSeconds,
    OVERTIME_FORMATS,
    penaltyLanes,
+   tickCovered,
    tickSeconds,
    trackFraction,
    trackSeconds,
    trackTicks,
 } from '@layout/scenarioTrack';
+import type { Span } from '@layout/scenarioTrack';
 import { SIDES } from '@domain/constants';
 import { periodLabel } from '@domain/labels';
 import {
@@ -36,8 +40,6 @@ import type { ScenarioEvent, ScenarioPenalty, ScenarioSetup } from '@domain/scen
 import type { GameElapsed, Side } from '@domain/types';
 
 const TEAM_ROWS: Side[] = [SIDES.HOME, SIDES.AWAY];
-const KEY_STEP_SECONDS = 5;
-const SHIFT_KEY_STEP_SECONDS = 60;
 const DISCARDED_NOTE = 'Discarded: after the OT winner';
 const IN_BOX_NOTE =
    'Discarded: a player in the box can only take a minor, or be ejected and have their penalty served by a teammate';
@@ -116,6 +118,7 @@ function ScenarioTrack({
    periodControls,
 }: ScenarioTrackProps) {
    const dragRef = useRef<Drag | null>(null);
+   const cursorLaneRef = useRef<DOMRect | null>(null);
    const chipRefs = useRef(new Map<number, HTMLButtonElement>());
    const chipGroupRefs = useRef(new Map<number, HTMLDivElement>());
    const menuId = useId();
@@ -156,6 +159,24 @@ function ScenarioTrack({
    const { laneOf, laneCount } = penaltyLanes(events);
    const winner = overtimeWinner(events, setup);
    const at = (time: GameElapsed): string => percent(trackFraction(time, total));
+
+   const [cursorLabelRef, cursorLabelWidth] = useElementWidth<HTMLSpanElement>();
+   const [chipSpans, setChipSpans] = useState<Span[]>([]);
+   useLayoutEffect(() => {
+      const spans = [...chipGroupRefs.current.values()].map((group) => {
+         const ruler = group.offsetParent?.getBoundingClientRect();
+         const box = group.getBoundingClientRect();
+         const offset = ruler?.left ?? 0;
+         return { left: box.left - offset, right: box.right - offset };
+      });
+      setChipSpans(spans.toSorted((a, b) => a.left - b.left));
+   }, [rulerWidth, setup]);
+   const cursorLabel = cursorLabelSpan(
+      trackFraction(cursor, total) * rulerWidth,
+      cursorLabelWidth,
+      rulerWidth,
+      chipSpans,
+   );
    const moment = (time: GameElapsed): string =>
       `${periodLabel(scenarioPeriod(time, setup), setup.regulation)} ${scenarioClock(time, setup)}`;
 
@@ -184,7 +205,15 @@ function ScenarioTrack({
       onSelect(event.id);
    };
 
+   const cursorAt = (clientX: number, lane: DOMRect): GameElapsed =>
+      snapTime(trackSeconds((clientX - lane.left) / lane.width, total), setup);
+
    const onPointerMove = (e: PointerEvent) => {
+      const lane = cursorLaneRef.current;
+      if (lane) {
+         onCursor(cursorAt(e.clientX, lane));
+         return;
+      }
       const drag = dragRef.current;
       if (!drag || rulerWidth === 0) return;
       const event = events.find((candidate) => candidate.id === drag.id);
@@ -201,16 +230,20 @@ function ScenarioTrack({
 
    const endDrag = () => {
       dragRef.current = null;
+      cursorLaneRef.current = null;
    };
 
    const placeCursor = (e: PointerEvent<HTMLDivElement>) => {
-      const box = e.currentTarget.getBoundingClientRect();
-      onCursor(snapTime(trackSeconds((e.clientX - box.left) / box.width, total), setup));
+      if (e.button !== 0) return;
+      const lane = e.currentTarget.getBoundingClientRect();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      cursorLaneRef.current = lane;
+      onCursor(cursorAt(e.clientX, lane));
       onSelect(undefined);
    };
 
    const onKeyDown = (event: ScenarioEvent) => (e: KeyboardEvent) => {
-      const step = e.shiftKey ? SHIFT_KEY_STEP_SECONDS : KEY_STEP_SECONDS;
+      const step = keyStepSeconds(e.shiftKey);
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
          e.preventDefault();
          const time = snapTime(event.time + (e.key === 'ArrowLeft' ? -step : step), setup);
@@ -438,11 +471,26 @@ function ScenarioTrack({
                isPeriodStart(time, total) ? (
                   periodChip(scenarioPeriod(time, setup), time)
                ) : (
-                  <span key={time} className="scenario-track__tick" style={{ left: at(time) }}>
+                  <span
+                     key={time}
+                     className={clsx(
+                        'scenario-track__tick',
+                        tickCovered(trackFraction(time, total) * rulerWidth, cursorLabel)
+                           && 'scenario-track__tick--covered',
+                     )}
+                     style={{ left: at(time) }}
+                  >
                      {scenarioClock(time, setup)}
                   </span>
                ),
             )}
+            <span
+               ref={cursorLabelRef}
+               className="scenario-track__tick scenario-track__tick--cursor"
+               style={{ left: `${cursorLabel.left}px` }}
+            >
+               {scenarioClock(cursor, setup)}
+            </span>
          </div>
          <div className="scenario-track__guides" aria-hidden="true">
             {ticks.map((time) => (

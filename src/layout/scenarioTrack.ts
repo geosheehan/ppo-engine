@@ -5,6 +5,12 @@ import type { GameElapsed, Side } from '@domain/types';
 
 const TICK_STEPS = [5 * 60, 10 * 60, PERIOD_SECONDS];
 const MIN_TICK_GAP_PX = 48;
+const KEY_STEP_SECONDS = 5;
+const SHIFT_KEY_STEP_SECONDS = 60;
+const LABEL_GAP_PX = 4;
+
+export const keyStepSeconds = (shift: boolean): number =>
+   shift ? SHIFT_KEY_STEP_SECONDS : KEY_STEP_SECONDS;
 
 export const OVERTIME_FORMATS: Record<
    ScenarioGameType,
@@ -37,6 +43,25 @@ export const trackTicks = (total: GameElapsed, step: number = TICK_STEPS[0]): Ga
 
 export const isPeriodStart = (time: GameElapsed, total: GameElapsed): boolean =>
    time < total && time % PERIOD_SECONDS === 0;
+
+export type Span = { left: number; right: number };
+
+const touches = (a: Span, b: Span): boolean =>
+   a.left < b.right + LABEL_GAP_PX && a.right > b.left - LABEL_GAP_PX;
+
+export function cursorLabelSpan(x: number, width: number, rulerWidth: number, chips: Span[]): Span {
+   let left = Math.min(Math.max(x - width / 2, 0), rulerWidth - width);
+   for (const chip of chips) {
+      if (touches({ left, right: left + width }, chip)) left = chip.right + LABEL_GAP_PX;
+   }
+   return { left, right: left + width };
+}
+
+// Tick labels aren't measured: they use the same clock format, so they're about as wide as the cursor's.
+export const tickCovered = (x: number, cursorLabel: Span): boolean => {
+   const half = (cursorLabel.right - cursorLabel.left) / 2;
+   return touches({ left: x - half, right: x + half }, cursorLabel);
+};
 
 export type TrackLanes = {
    laneOf: Map<number, number>;

@@ -11,6 +11,7 @@ import SegmentedControl from '@components/SegmentedControl';
 import StrengthTable from '@components/StrengthTable';
 import StrengthTableMerged from '@components/StrengthTable/StrengthTableMerged';
 import WhyTable from '@components/WhyTable';
+import { useCursorKeys } from '@hooks/useCursorKeys';
 import { useScenarioHistory } from '@hooks/useScenarioHistory';
 import type { ScenarioChange } from '@hooks/useScenarioHistory';
 import { useInitialScenario, useScenarioUrl } from '@hooks/useScenarioUrl';
@@ -50,6 +51,7 @@ import {
    scenarioEnd,
    scenarioGame,
    scenarioPeriod,
+   snapTime,
 } from '@domain/scenario';
 import type {
    ScenarioEvent,
@@ -143,6 +145,7 @@ function WhatIfView() {
    const [whyView, setWhyView] = useState<WhyView>(WHY_VIEWS.OFF);
    const fullGame = tableView === TABLE_VIEWS.GAME;
    useScenarioUrl({ setup, events, cursor, fullGame });
+   useCursorKeys((seconds) => setCursor(snapTime(cursor + seconds, setup)));
 
    const scenario = useMemo(() => scenarioContext(events, setup), [events, setup]);
    const axis = useMemo(() => gameAxis(scenario, scenario.penaltyResult.timeline), [scenario]);
